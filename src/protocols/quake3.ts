@@ -351,6 +351,12 @@ class Quake3Session implements ProtocolSession {
   /** The probe out, if any. */
   #probe: Probe | undefined;
   /**
+   * A command abandoned after it went out. The session's promise for it settles once the probe after it is answered,
+   * or the session ends; the caller's send() has rejected already. Until then the next command stays in the
+   * connection's queue, so if the probe gets no answer, it never went, and waits for the next session.
+   */
+  #held: Exchange | undefined;
+  /**
    * What this session sent that the server hasn't answered, oldest first, and what answers it. The bucket learns of
    * each answer, and of what will never get one once the session ends. Empty without pacing.
    */
@@ -641,16 +647,18 @@ class Quake3Session implements ProtocolSession {
   /**
    * The command timed out or was cancelled. If it went out, its late output is discarded: until its echo arrives, or
    * with `replyEnd: 'quiet'` until the server answers a probe sent after it. Either way the next command waits for
-   * that probe's answer, which also shows whether the server is still there: see Probe.
+   * that probe's answer, which also shows whether the server is still there: see Probe. It waits in the connection's
+   * queue, as the session's promise for this command stays pending until then (see #held), so that a drop leaves it
+   * unsent.
    */
   #abandon(exchange: Exchange): void {
     const reason = exchange.signal.reason;
     if (this.#loggingIn) return this.#end(reason, false);
     const sent = exchange.state === 'sent';
     this.#settle(exchange);
-    exchange.reject(reason);
-    if (!sent) return;
+    if (!sent) return exchange.reject(reason);
     if (exchange.echoed) this.#discarding = exchange.token;
+    this.#held = exchange;
     if (!this.#probe) this.#startProbe();
   }
 
@@ -718,6 +726,9 @@ class Quake3Session implements ProtocolSession {
     clearTimeout(probe.timer);
     this.#probe = undefined;
     this.#answered(probe);
+    const held = this.#held;
+    this.#held = undefined;
+    held?.reject(held.signal.reason); // the connection sends the next command now
     this.#gate();
   }
 
@@ -744,8 +755,11 @@ class Quake3Session implements ProtocolSession {
     for (const { sent } of this.#unanswered.splice(0)) sent.released();
     const current = this.#current;
     if (current) this.#settle(current);
+    const held = this.#held;
+    this.#held = undefined;
     if (!this.#loggingIn && report) this.#context.drop(error as RconError);
     current?.reject(error);
+    held?.reject(held.signal.reason);
   }
 }
 

@@ -453,6 +453,52 @@ describe('quake3', { concurrency: true }, () => {
     assert.deepEqual(ran(server), ['queued']);
   });
 
+  test('server gone: a command queued behind one that times out is never sent before the drop, and waits for the reconnect', async (t) => {
+    const f = fixture(t);
+    const server = await f.server();
+    const rcon = await f.connect(server, { probeTimeout: 100 });
+    const disconnected = once(rcon, 'disconnect');
+
+    server.answering = false;
+    const unanswered = rejection(rcon.send('unanswered', { timeout: 100 }));
+    // Queued behind it: once it times out, the probe has to answer before this goes. The probe gets no answer, so this
+    // never went, and the drop leaves it waiting for the new session instead of failing it.
+    const queued = rcon.send('queued', { timeout: 5_000 }).then(
+      (reply) => ({ reply }),
+      (error: unknown) => ({ error }),
+    );
+    isRconError('timeout')(await unanswered);
+    const [error] = (await disconnected) as [RconError];
+    isRconError('timeout')(error);
+    assert.match(error.message, /did not answer/);
+    assert.ok(!server.rconPackets.some((packet) => packet.text.endsWith(' queued')), 'queued went before the drop');
+
+    const reconnected = once(rcon, 'reconnect');
+    server.answering = true;
+    await reconnected;
+    assert.deepEqual(await queued, { reply: 'ran queued\n' });
+    assert.deepEqual(ran(server), ['queued']);
+  });
+
+  test('a command queued behind one that times out goes once the probe is answered, with its own reply', async (t) => {
+    const f = fixture(t);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const server = await f.server({ delay: (command) => (command === 'slow' ? held : 0) });
+    const rcon = await f.connect(server, { probeTimeout: 2_000 });
+    const slow = rejection(rcon.send('slow', { timeout: 100 }));
+    const next = rcon.send('next', { timeout: 5_000 });
+    isRconError('timeout')(await slow);
+    // The server is still busy with `slow`, so the probe waits behind it, and so does `next`.
+    await sleep(200);
+    const nextWent = server.rconPackets.some((packet) => packet.text.endsWith(' next'));
+    assert.ok(!nextWent, 'next went before the probe was answered');
+    release();
+    assert.equal(await next, 'ran next\n');
+    assert.deepEqual(ran(server), ['slow', 'next']);
+    assert.equal(rcon.state, 'open');
+  });
+
   test('connections made with one quake3() object, as with a preset, and each reconnect use echo tokens of their own', async (t) => {
     const f = fixture(t);
     // One protocol object for connections to two servers: neither server learns the tokens used with the other, which
@@ -492,14 +538,19 @@ describe('quake3', { concurrency: true }, () => {
     const disconnected = once(rcon, 'disconnect');
     await server.close();
     const inFlight = rejection(rcon.send('in flight', { timeout: 2_000 }));
-    const queued = rcon.send('queued', { timeout: 10_000 });
+    // Settled here, so that a failure shows as this test's, not as an unhandled rejection.
+    const queued = rcon.send('queued', { timeout: 10_000 }).then(
+      (reply) => ({ reply }),
+      (error: unknown) => ({ error }),
+    );
     const [error] = (await disconnected) as [RconError];
     const rejected = await inFlight;
-    if (process.platform === 'win32' && error.code === 'timeout') {
-      // Windows may not report ICMP to UDP sockets: the command times out, and then the probe.
-      isRconError('timeout')(rejected);
-    } else {
-      isRconError('refused')(error);
+    // Linux reports each ICMP answer. Elsewhere an answer may go unreported. In CI, macOS reported the command's but
+    // not the probe's, so the probe timed out; Windows reports none, so the command timed out first, then the probe.
+    const linux = process.platform === 'linux';
+    if (linux || error.code !== 'timeout') isRconError('refused')(error);
+    else assert.match(error.message, /did not answer within 300 ms/);
+    if (linux || (rejected as RconError).code !== 'timeout') {
       isRconError('closed')(rejected);
       assert.equal((rejected as RconError).cause, error);
     }
@@ -507,7 +558,8 @@ describe('quake3', { concurrency: true }, () => {
     const back = await Quake3Server.start({ password, port, rateLimit: FAST });
     t.after(() => back.close());
     await once(rcon, 'reconnect');
-    assert.equal(await queued, 'ran queued\n');
+    // Whichever way the drop came, `queued` never went: it waited for the new session.
+    assert.deepEqual(await queued, { reply: 'ran queued\n' });
     assert.deepEqual(ran(back), ['queued']);
     assert.deepEqual(back.rateLimited, []);
   });
@@ -658,26 +710,32 @@ test('quiet: a print that arrives while a command waits for its token holds it f
 
 test('quiet: packets that arrive while the event loop is busy still join their reply: it ends only once they are read', async (t) => {
   const f = fixture(t);
-  const long = 'long line\n'.repeat(300); // 3,000 bytes: three packets
-  const server = await f.server({ reply: (command) => (command === 'long' ? long : `ran ${command}\n`) });
-  const rcon = await f.connect(server, { replyEnd: 'quiet', quietPeriod: 50 });
-  // The first packet goes at once, the other two 30 ms later. Meanwhile the event loop is blocked for 200 ms: when it
-  // runs again, the quiet period is over by the clock, and the two packets are waiting unread.
-  let seen = 0;
+  const part = 'long line\n'.repeat(100); // 1,000 bytes: one packet
+  const server = await f.server({ reply: (command) => (command === 'long' ? part : `ran ${command}\n`) });
+  const rcon = await f.connect(server, { replyEnd: 'quiet', quietPeriod: 150 });
+  // The reply's first packet goes at once. 10 ms later two more go, and the event loop is blocked for 400 ms. The
+  // server shares this event loop, so they go before the block starts: on the next tick, as dgram sends to an address
+  // do, and then the block. It runs in the check phase, so once it ends the loop runs its timers first: the quiet
+  // period is over by the clock, and the two packets are waiting unread, however long the OS took to deliver them.
+  // The quiet period leaves 140 ms for the burst to come first: a stall that long would let both run in one check
+  // phase, and the reply end before the burst's packets are read.
   const block = () => {
-    const until = performance.now() + 200;
+    const until = performance.now() + 400;
     while (performance.now() < until);
   };
+  const burst = () => {
+    server.injectPrint(part);
+    server.injectPrint(part);
+    process.nextTick(block);
+  };
+  let seen = 0;
   const watch = (packet: Outgoing) => {
-    if (packet.command === 'long' && ++seen === 1) setTimeout(block, 5);
+    if (packet.command === 'long' && ++seen === 1) setTimeout(() => setImmediate(burst), 10);
     return false; // it only watches
   };
-  const later = (packet: Outgoing) => packet.command === 'long' && seen > 1;
   server.fault(watch, { kind: 'drop' });
-  server.fault(later, { kind: 'delay', ms: 30 });
-  server.fault(later, { kind: 'delay', ms: 30 });
-  assert.equal(await rcon.send('long'), long);
-  assert.equal(seen, 3);
+  assert.equal(await rcon.send('long'), part.repeat(3));
+  assert.equal(seen, 1);
   assert.equal(await rcon.send('next'), 'ran next\n');
 });
 

@@ -44,9 +44,11 @@ export interface ProtocolSession {
    *
    * `signal` aborts with an RconError of code 'timeout' when the command timed out; with an RconError of code
    * 'closed' on close(), or on a drop, whose error is then its `cause`; with the drop's own error when its code is
-   * 'auth', a rejected password; or with the caller's own reason. Reject promptly when it aborts and discard the
-   * command's late output: the command counts as in flight until the returned promise settles. Rejecting with code
-   * 'auth' ends the session, as `drop()` with that error would, so no other command goes out with a rejected password.
+   * 'auth', a rejected password; or with the caller's own reason. Reject when it aborts and discard the command's late
+   * output. The caller's send() has rejected by then, but the command counts as in flight until the returned promise
+   * settles, so reject at once unless the next command has to wait, as Quake 3's waits until a probe is answered.
+   * Rejecting with code 'auth' ends the session, as `drop()` with that error would, so no other command goes out with
+   * a rejected password.
    */
   send(command: string, signal: AbortSignal): Promise<string>;
   /** Closes the connection to the server and resolves once it is closed. Must not wait on the server indefinitely. */
