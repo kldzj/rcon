@@ -41,9 +41,11 @@ export function oob(text: string | Buffer): Buffer {
 }
 
 /**
- * Errors with which the socket reports that the server can't be reached. Linux and macOS report an ICMP port
- * unreachable answer as ECONNREFUSED on the next receive; Windows as ECONNRESET, where it reports it at all. ICMP host
- * and network unreachable come as EHOSTUNREACH and ENETUNREACH.
+ * Errors with which the socket reports that the server can't be reached: ECONNREFUSED for an ICMP port unreachable
+ * answer, and EHOSTUNREACH or ENETUNREACH for a host or network the system can't reach. ECONNRESET is Windows' name
+ * for port unreachable, but libuv drops it there, so Node on Windows never reports a closed port. Linux reported each
+ * one in CI; macOS reported the answer to a command but not the one to the probe after it. Where none comes, a closed
+ * port is found once the probe times out.
  */
 const UNREACHABLE = new Set(['ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'ENETUNREACH']);
 

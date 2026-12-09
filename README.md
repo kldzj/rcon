@@ -441,7 +441,9 @@ When the connection drops, it logs in again on its own unless you pass `reconnec
 Drops are detected on every protocol, even the ones over UDP, which have no connection to lose. On BattlEye, the
 keep-alive notices a server that stopped answering. On GoldSrc and Quake 3, when a command times out or the network
 reports the port unreachable, the library sends the server a query that carries no password, and treats no answer
-as a drop.
+as a drop. Linux passes on every such report. macOS passed on only some in our tests, and Windows passes on none. On
+those two, the library finds a closed port when the query times out (on Windows, only after the command's own
+timeout), and the drop has code `timeout` instead of `refused`.
 
 `connect()` itself doesn't retry, so a wrong host, port or password fails right away. Reconnecting only starts once a
 connection has been made. If your bot may start before its server,
@@ -922,8 +924,10 @@ replies to commands, finds where each reply ends, and reports drops and messages
 - `open()` resolves only once the login is confirmed. Otherwise it rejects with an `RconError` with code `refused`,
   `auth`, `timeout` or `protocol`. When its `signal` aborts, it rejects at once with the signal's reason and leaves no
   socket open.
-- `send()` rejects at once when its `signal` aborts, since the command counts as in flight until it settles. If the
-  command's late reply could then be taken for the next command's, end the session with `drop()`.
+- `send()` rejects when its `signal` aborts. The caller's `send()` has rejected by then, but the command counts as in
+  flight until yours settles, so reject at once unless the next command has to wait, as it does on Quake 3 until the
+  server answers a probe. If the command's late reply could be taken for the next command's, end the session with
+  `drop()`.
 - When the session ends, call `drop()` before you reject the commands waiting on it. Each rejection frees a slot, and
   the connection would otherwise send the next command into the dying session. A command rejected with code `auth`
   ends the session even without `drop()`, so no other command goes out with a password the server rejected.

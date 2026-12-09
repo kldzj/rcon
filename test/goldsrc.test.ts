@@ -451,14 +451,20 @@ test("the server's port closes → the ICMP answer drops the connection, and the
   await server.close();
   // The command's packets get an ICMP answer, and so does the probe that sets off.
   const inFlight = rejection(rcon.send('in flight', { timeout: 2_000 }));
-  const queued = rcon.send('queued', { timeout: 10_000 });
+  // Settled here: on one path below it fails with the drop, and nothing else would handle that.
+  const queued = rcon.send('queued', { timeout: 10_000 }).then(
+    (reply) => ({ reply }),
+    (error: unknown) => ({ error }),
+  );
   const [error] = (await disconnected) as [RconError];
   const rejected = await inFlight;
-  if (process.platform === 'win32' && error.code === 'timeout') {
-    // Windows may not report ICMP to UDP sockets: the command times out, and then the probe.
-    isRconError('timeout')(rejected);
-  } else {
-    isRconError('refused')(error);
+  // Linux reports each ICMP answer. Elsewhere an answer may go unreported. In CI, macOS reported the command's but not
+  // the probe's, so the probe timed out; Windows reports none, so the command timed out first, then the probe.
+  const linux = process.platform === 'linux';
+  if (linux || error.code !== 'timeout') isRconError('refused')(error);
+  else assert.match(error.message, /did not answer within 300 ms/);
+  const commandTimedOut = !linux && (rejected as RconError).code === 'timeout';
+  if (!commandTimedOut) {
     isRconError('closed')(rejected);
     assert.equal((rejected as RconError).cause, error);
   }
@@ -478,8 +484,16 @@ test("the server's port closes → the ICMP answer drops the connection, and the
   const back = await GoldSrcServer.start({ password, port });
   t.after(() => back.close());
   await once(rcon, 'reconnect');
-  assert.equal(await queued, 'ran queued');
-  assert.deepEqual(ran(back), ['queued']);
+  if (commandTimedOut) {
+    // GoldSrc sends the next command as soon as one times out, so `queued` went to the closed port before the drop,
+    // and fails with it: as far as the library knows, it may have run.
+    const { error: failed } = (await queued) as { error: unknown };
+    isRconError('closed')(failed);
+    assert.deepEqual(ran(back), []);
+  } else {
+    assert.deepEqual(await queued, { reply: 'ran queued' });
+    assert.deepEqual(ran(back), ['queued']);
+  }
 });
 
 test('a command over the limit, or containing a newline or a NUL, rejects before sending; a password with " is a TypeError at connect', async (t) => {
