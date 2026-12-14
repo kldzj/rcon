@@ -4,7 +4,30 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the package uses
 [Semantic Versioning](https://semver.org/).
 
-## 1.0.0 — unreleased
+## 1.0.0 — 2026-12-15
+
+`connect({ game: 'minecraft', host, password })` logs in to the server. You can send several commands at once.
+Each `await rcon.send(command)` gives you that command's whole reply, even when it spans several packets.
+
+- [24 game presets](https://github.com/kldzj/rcon/blob/v1.0.0/README.md#games) select the protocol and the
+  default port when the game has one. The client supports Source, GoldSrc, Quake 3, BattlEye and Rust's WebRCON.
+- After a disconnect, the client can log in again and send commands still in the connection queue. It never
+  replays a command it already handed to the protocol.
+
+Requires Node.js 22 or later and, for the types, TypeScript 5.2 or later. No runtime dependencies.
+[Quick start](https://github.com/kldzj/rcon/blob/v1.0.0/README.md#quick-start)
+
+### Fixed since 1.0.0-rc.0
+
+- TypeScript rejects unknown events when subscribing or emitting with `@types/node` 26 as well as 22.
+
+### Documentation
+
+- [Reconnecting](https://github.com/kldzj/rcon/blob/v1.0.0/README.md#reconnecting) explains what happens to
+  commands the protocol is still waiting to write.
+- Documented the timeouts for GoldSrc and Quake 3 bursts. Time in the queue counts towards a command's timeout.
+
+## 1.0.0-rc.0 — 2026-12-09
 
 1.0 is a rewrite. Every part of the API changed, and the Breaking section below lists what to change.
 

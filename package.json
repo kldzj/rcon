@@ -1,7 +1,7 @@
 {
   "name": "@kldzj/rcon",
   "description": "One RCON client for any game server: Source, Minecraft, GoldSrc, Quake 3, BattlEye and Rust WebRCON. Await each command's reply; it reconnects on its own. TypeScript, no dependencies.",
-  "version": "1.0.0-rc.0",
+  "version": "1.0.0",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -20,18 +20,19 @@
   },
   "license": "MIT",
   "author": "Nikolai Kolodziej <npm@kldzj.dev>",
-  "homepage": "https://github.com/kldzj/rcon",
+  "homepage": "https://rcon.kldzj.dev/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/kldzj/rcon.git"
   },
   "bugs": "https://github.com/kldzj/rcon/issues",
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
-    "pretest": "node -e \"require('fs').rmSync('build',{recursive:true,force:true})\" && tsc -p tsconfig.test.json",
+    "pretest": "node -e \"for (const d of ['dist','build']) require('fs').rmSync(d,{recursive:true,force:true})\" && tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "test": "node --test --enable-source-maps --test-concurrency=4 --test-timeout=30000 \"build/test/**/*.test.js\"",
     "test:types": "tsc -p test-types",
-    "prepublishOnly": "yarn build && yarn test"
+    "prepublishOnly": "pnpm build && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

@@ -157,8 +157,13 @@ export class SourceServer {
     for (const connection of this.#open) connection.write(data);
   }
 
-  async close(): Promise<void> {
+  /** End the current sessions but keep accepting connections. */
+  dropConnections(): void {
     for (const connection of this.#open) connection.destroy();
+  }
+
+  async close(): Promise<void> {
+    this.dropConnections();
     await new Promise<void>((resolve) => this.#server.close(() => resolve()));
   }
 

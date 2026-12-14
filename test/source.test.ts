@@ -673,6 +673,48 @@ for (const [flavor, mode] of pairs) {
   });
 }
 
+for (const mode of ['minecraft', 'cs2'] as const) {
+  test(`${mode} mode: a drop keeps the connection queue but never replays a command held by the protocol`, async (t) => {
+    const f = fixture(t);
+    const server = await f.server({ flavor: mode, delay: (command) => (command === 'A' ? Infinity : 0) });
+    const protocol = source({ mode });
+    const dispatched: string[] = [];
+    const rcon = await f.connect(server, mode, {
+      protocol: {
+        ...protocol,
+        async open(context, signal) {
+          const session = await protocol.open(context, signal);
+          return {
+            maxInFlight: session.maxInFlight,
+            send(command, signal) {
+              dispatched.push(command);
+              return session.send(command, signal);
+            },
+            close: () => session.close(),
+          };
+        },
+      },
+    });
+
+    await assert.rejects(rcon.send('A', { timeout: 140 }), isRconError('timeout'));
+    const b = assert.rejects(rcon.send('B'), isRconError('closed'));
+    const c = rcon.send('C');
+    // B is waiting for A's reply inside Source. C is still in the connection queue.
+    await until(() => dispatched.includes('B') && server.executed.includes('A'));
+    assert.deepEqual(dispatched, ['A', 'B']);
+    assert.deepEqual(server.executed, ['A']);
+    server.dropConnections();
+    await b;
+    assert.equal(await c, 'ran C');
+    assert.equal(await rcon.send('D'), 'ran D');
+    assert.deepEqual(dispatched, ['A', 'B', 'C', 'D']);
+    assert.deepEqual(server.executed, ['A', 'C', 'D']);
+    assert.ok(!server.received.some((packet) => packet.body === 'B'), 'B reached the server');
+    assert.equal(server.connections, 2);
+    assert.deepEqual(server.violations, []);
+  });
+}
+
 test('minecraft mode: a command that times out waiting behind an unanswered one drops the connection; the next works after the reconnect', async (t) => {
   const f = fixture(t);
   const server = await f.server({ flavor: 'minecraft', delay: (command) => (command === 'A' ? Infinity : 0) });

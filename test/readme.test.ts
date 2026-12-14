@@ -3,7 +3,7 @@ import * as assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// test-types/readme.ts compiles every TypeScript block of the README (yarn test:types). These tests check that it
+// test-types/readme.ts compiles every TypeScript block of the README (pnpm test:types). These tests check that it
 // holds exactly those blocks, so that an edit to one of the two files can't leave the other behind.
 
 const root = join(__dirname, '../..');

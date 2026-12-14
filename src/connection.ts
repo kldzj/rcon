@@ -56,7 +56,8 @@ interface Command {
   readonly signal: AbortSignal | undefined;
   readonly onAbort: () => void;
   timer: NodeJS.Timeout | undefined;
-  sent: boolean;
+  /** Handed to ProtocolSession.send(), which may still be waiting to write it. */
+  dispatched: boolean;
   settled: boolean;
 }
 
@@ -83,11 +84,37 @@ export function openConnection(config: ConnectionConfig, signal?: AbortSignal): 
   return openRcon(config, signal);
 }
 
+type EventName = keyof RconEvents;
+type Emission<K extends EventName = EventName> = { [E in K]: [event: E, ...args: RconEvents[E]] }[K];
+// Separate the zero-argument overload to stay assignable to Node's generic EventEmitter.
+type EmptyEvent = Extract<Emission, [EventName]>[0];
+// Node 26 includes the two listener lifecycle events in addition to the connection's events.
+type ListenerEvent = Extract<'newListener' | 'removeListener', ReturnType<EventEmitter<RconEvents>['eventNames']>[number]>;
+type ListenerArgs = Parameters<EventEmitter['on']>;
+type Subscribe<T> = {
+  (event: ListenerEvent, listener: (this: T, ...args: ListenerArgs) => void): T;
+  (event: EmptyEvent, listener: (this: T) => void): T;
+  <K extends EventName>(event: K, listener: (this: T, ...args: RconEvents[K]) => void): T;
+};
+
 /**
  * A connection to a game server's rcon, as connect() returns it. Commands queue up and run as the protocol allows;
  * after a drop it reconnects by itself unless `reconnect: false` was given. It never emits an `'error'` event.
  */
 export class Rcon extends EventEmitter<RconEvents> {
+  // Node 26's EventEmitter<T> accepts unknown names. Check subscriptions and emissions here.
+  // Keep Node's inspection and removal methods paired: off() accepts what listeners() returns.
+  declare on: Subscribe<this>;
+  declare once: Subscribe<this>;
+  declare addListener: Subscribe<this>;
+  declare prependListener: Subscribe<this>;
+  declare prependOnceListener: Subscribe<this>;
+  declare emit: {
+    (event: ListenerEvent, ...args: ListenerArgs): boolean;
+    (event: EmptyEvent): boolean;
+    <K extends EventName>(...args: Emission<K>): boolean;
+  };
+
   readonly host: string;
   readonly port: number;
   /** The protocol's name, such as `'source'`. */
@@ -96,7 +123,7 @@ export class Rcon extends EventEmitter<RconEvents> {
   /** 'closed' until the first login succeeds; connect() returns the connection only then. */
   #state: RconState = 'closed';
   #current: Generation | undefined;
-  /** Commands not sent yet, oldest first. */
+  /** Commands still waiting for a protocol slot, oldest first. */
   readonly #queue: Command[] = [];
   readonly #closingSessions = new Set<Promise<void>>();
   /** Stops the backoff wait and the open() of the current reconnect. */
@@ -154,7 +181,7 @@ export class Rcon extends EventEmitter<RconEvents> {
         signal,
         onAbort: () => this.#fail(entry, signal?.reason),
         timer: undefined,
-        sent: false,
+        dispatched: false,
         settled: false,
       };
       const timedOut = () => this.#fail(entry, new RconError('timeout', `No reply within ${timeout} ms`));
@@ -282,7 +309,7 @@ export class Rcon extends EventEmitter<RconEvents> {
   }
 
   #dispatch(entry: Command, generation: Generation, session: ProtocolSession): void {
-    entry.sent = true;
+    entry.dispatched = true;
     generation.inFlight.add(entry);
     let reply: Promise<string>;
     try {
@@ -316,7 +343,7 @@ export class Rcon extends EventEmitter<RconEvents> {
   /** Rejects the command, and unless the session itself failed it, aborts the session's signal for it. */
   #fail(entry: Command, error: unknown, abortSession = true): void {
     if (!this.#settle(entry)) return;
-    if (entry.sent && abortSession) entry.controller.abort(error);
+    if (entry.dispatched && abortSession) entry.controller.abort(error);
     entry.reject(error);
   }
 
@@ -326,7 +353,7 @@ export class Rcon extends EventEmitter<RconEvents> {
     entry.settled = true;
     clearTimeout(entry.timer);
     entry.signal?.removeEventListener('abort', entry.onAbort);
-    const queued = entry.sent ? -1 : this.#queue.indexOf(entry);
+    const queued = entry.dispatched ? -1 : this.#queue.indexOf(entry);
     if (queued !== -1) this.#queue.splice(queued, 1);
     return true;
   }
@@ -342,7 +369,7 @@ export class Rcon extends EventEmitter<RconEvents> {
     const session = generation.session;
     if (!session) return generation.controller.abort(error); // still opening: open() fails with this error
 
-    // Sent commands may have run on the server, so they fail instead of being sent again.
+    // The protocol may already have written any command in flight. Never replay it on a new session.
     const inFlightError =
       error.code === 'auth'
         ? error
@@ -402,7 +429,7 @@ export class Rcon extends EventEmitter<RconEvents> {
     return Math.min(backoffDelay(this.#backoff, options), MAX_DELAY);
   }
 
-  /** Closes the connection; `final`, the reason ended it for good, and the commands not sent yet fail with it. */
+  /** With `final`, the reason ends the connection for good and also fails the commands still in its queue. */
   #closeWith(reason: RconError | undefined, final = false): Promise<void> {
     this.#closing ??= this.#shutdown(reason, final);
     return this.#closing;
@@ -448,7 +475,7 @@ export class Rcon extends EventEmitter<RconEvents> {
    * themselves when called.
    */
   #emit<K extends keyof RconEvents>(event: K, ...args: RconEvents[K]): void {
-    for (const listener of (this as EventEmitter).rawListeners(event)) {
+    for (const listener of this.rawListeners(event)) {
       try {
         Reflect.apply(listener, this, args);
       } catch (error) {

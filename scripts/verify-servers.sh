@@ -610,7 +610,7 @@ if [[ -n "${VERIFY_SERVERS_CAPPED:-}" ]]; then
 fi
 
 log "Build and pack @kldzj/rcon"
-(cd "$ROOT" && yarn --silent build)
+(cd "$ROOT" && pnpm --reporter=silent run build)
 REVISION="$(cd "$ROOT" && git rev-parse --short HEAD)$(cd "$ROOT" && git diff --quiet HEAD -- src || echo '+changes')"
 rm -rf "$SCRATCH/consumer"
 mkdir -p "$SCRATCH/consumer"

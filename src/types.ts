@@ -27,8 +27,10 @@ export interface ProtocolContext {
    *
    * `{ reconnect: false }` ends the connection for good, as `auth` does, whatever the error's code: for a server that
    * logging in again can't help, such as one that speaks another variant of the protocol. The connection doesn't
-   * reconnect, closes with `error`, and fails the commands not sent yet with it; those sent fail with code `closed`,
-   * whose `cause` is `error`, as the server may have run them. Called while a reconnect logs in, it ends the
+   * reconnect, closes with `error`, and fails the commands still in its queue with it. Once handed to
+   * `ProtocolSession.send()`, a command is in flight, even if the protocol hasn't written it yet. In-flight commands
+   * fail with code `closed` and `error` as the `cause`, or with `error` itself for `auth`. They are never replayed
+   * after a reconnect, as the server may have run them. Called while a reconnect logs in, it ends the
    * reconnecting. Only `false` ends the connection: without it, or with `true`, the connection's own `reconnect`
    * option decides. Code `auth` ends it whatever either option says.
    */

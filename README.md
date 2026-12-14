@@ -6,9 +6,9 @@ GoldSrc (Counter-Strike 1.6, Sven Co-op), Quake 3 (OpenArena, Urban Terror, ET: 
 Rust's WebRCON.
 
 You can send many commands at once, and each one still gets its own reply, even when that reply is split over several
-packets. If the connection drops, it logs in again and sends the commands that hadn't gone out yet. Commands that went
-out before the drop aren't sent again, so none runs twice. A rejected password stops the reconnecting, so the server
-doesn't ban your address for retrying it (Rust and CS2
+packets. If the connection drops, the client logs in again and picks up where it left off in the connection queue.
+It [never replays commands already handed to the protocol](#reconnecting). A rejected password stops the reconnecting,
+so the server doesn't ban your address for retrying it (Rust and CS2
 [don't always say a password is wrong](#wrong-passwords-on-rust-and-cs2)). Chat and log lines that the server sends on
 its own arrive as events.
 
@@ -31,20 +31,19 @@ Node.js 22 or later, TypeScript 5.2 or later for the types, and no dependencies 
 
 ## Install
 
-1.0.0 is still a release candidate, so it's published under the `next` tag. Once 1.0.0 is stable, drop the `@next`.
-
 ```sh
-npm install @kldzj/rcon@next
-pnpm add @kldzj/rcon@next
-yarn add @kldzj/rcon@next
-bun add @kldzj/rcon@next
+npm install @kldzj/rcon
+pnpm add @kldzj/rcon
+yarn add @kldzj/rcon
+bun add @kldzj/rcon
 ```
 
 ### Requirements
 
 - Node.js 22 or later. Browsers can't open the sockets rcon needs.
 - No runtime dependencies.
-- For the types, TypeScript 5.2 or later and `@types/node` 22 or later.
+- For the types, TypeScript 5.2 or later and a compatible version of `@types/node` (22 or later). With TypeScript 7,
+  include `"node"` in `compilerOptions.types` in your `tsconfig.json`.
 - `require('@kldzj/rcon')` and `import { connect } from '@kldzj/rcon'` both work.
 
 ## Quick start
@@ -351,8 +350,8 @@ const players = await rcon.send('list', { signal: shutdown.signal });
   waits.
 - If you don't await a `send()`, give it a `.catch()`. Otherwise a timeout, a drop, `close()` or a bad argument becomes
   an unhandled rejection, which ends the process on current Node.js.
-- While the connection is reconnecting, new commands wait in the queue and go out once it's back, unless their
-  timeout runs out first.
+- During a [reconnect](#reconnecting), new commands wait in the connection queue alongside any that were still
+  there when the connection dropped. Their timeouts keep running.
 - On a closed connection, `send()` rejects with code `closed`.
 - A command the protocol can't carry (too long, with a character it doesn't allow, or empty in Source's single mode)
   rejects right away with a `TypeError` or `RangeError` that names the limit, and nothing is sent. For example:
@@ -449,9 +448,17 @@ timeout), and the drop has code `timeout` instead of `refused`.
 connection has been made. If your bot may start before its server,
 [retry `connect()` yourself](#a-bot-that-starts-before-its-server).
 
-No command runs twice. Commands that were already sent when the connection dropped reject with code `closed`, because
-the server may have run them, and aren't sent again. Commands not sent yet wait for the new connection, within their own
-timeout, and so do new commands sent while it reconnects.
+What happens to a command depends on where it was when the connection dropped.
+
+- **In the connection queue.** It waits for the new connection, along with any commands you submit during the
+  reconnect. Its original timeout still applies.
+- **Handed to the protocol.** It's in flight. If the connection drops before you get a reply, the command rejects
+  with code `closed`, or `auth` if the server rejected the password. The client won't replay it on a new connection
+  because the server may already have run it.
+
+For example, if a Minecraft command times out, the protocol can hold the next command while it waits for the late
+reply. A drop at that point fails the held command even though it hasn't reached the server. A third command still in
+the connection queue runs after the reconnect, provided it hasn't timed out.
 
 Attempts back off. The first comes after 1 second, and each wait doubles up to 30 seconds, give or take 20%. By default
 it keeps trying forever, so it survives a long restart. The waits only go back to `initialDelay` once a connection has
@@ -467,8 +474,8 @@ Quake 3, every command carries the password, so if someone changes it on the ser
 The library also gives up when the server turns out to speak another variant of the protocol, since logging in again
 won't fix that. This happens with Counter-Strike 2 through `protocol: 'source'`, and with Arma Reforger's own `rcon`
 block through `arma-reforger`. The connection closes with code `protocol` and a message that says what to use
-instead. Commands not sent yet reject with that error, and commands already sent reject with `closed`, with the error
-as the `cause`. None of them resolves with `''`. Every other `protocol` error reconnects.
+instead. Commands still in the connection queue reject with that error. Those in flight reject with `closed` and
+the original error as the `cause`. None of them resolves with `''`. Every other `protocol` error reconnects.
 
 [Events](#events) lists the events of a drop in the order they come.
 
@@ -572,7 +579,7 @@ try {
 | `refused` | The server can't be reached. Nothing listens on the port, the host name doesn't resolve, or the network is down. On Rust and CS2, it can also be a [wrong password](#wrong-passwords-on-rust-and-cs2). | Check the host and the port, and that rcon is turned on in the server's config. |
 | `auth` | The server rejected the password, or has no rcon password set. | Fix the password. The library never sends a rejected password again. |
 | `timeout` | No answer in time, while connecting or for a command. Over UDP, a wrong port, a firewall or a busy server also gets no answer. | Check the port and the firewall. A command that timed out may still have run. |
-| `closed` | The connection closed or dropped while the command was waiting, or `send()` was called after `close()`. | A command that was already sent may have run. Commands not sent yet wait while it reconnects. |
+| `closed` | The connection closed or dropped while the command was waiting, or `send()` was called after `close()`. | A command in flight may have run. Only commands still in the connection queue wait for a [reconnect](#reconnecting). |
 | `protocol` | The server sent something the protocol doesn't allow. Usually the port belongs to something else, or the game or protocol is wrong. | Check `game`, `protocol` and `port`. For a server known to speak another variant, such as CS2 through `'source'`, the message names the fix, and the connection closes instead of reconnecting. |
 
 Some example messages:
@@ -695,8 +702,9 @@ and on the internet it's rare. When it does:
 
 **Rate limit.** HLDS silently drops packets from an address beyond `max_queries_sec` × `max_queries_window` (3 × 60,
 so 180 a minute). Each command takes two packets, itself and its echo, so the library sends at most 90 commands a
-minute to a server and queues the rest. 120 commands sent at once took 62 seconds on the real servers, and none was
-lost. The count covers every connection from your process to that server, but it can't see:
+minute to a server and queues the rest. On the real servers, all 120 commands in a burst got their replies in 62
+seconds. We passed `{ timeout: 240_000 }` to each `send()` because the default 10 seconds includes queue time.
+The count covers every connection from your process to that server, but it can't see:
 - other programs on the same address, such as server browsers, monitoring or a second bot (lower `queryLimit` to leave
   them room);
 - the server's limit for all addresses together, `max_queries_sec_global` (30 packets a second by default).
@@ -726,8 +734,9 @@ ends, and the server's log shows two lines for each command. Lost or reordered p
 
 **Rate limit.** ioquake3 takes a burst of 10 packets from an address, then one more each second, and silently drops
 the rest. The library keeps to that and queues commands. With the echo, each command takes two packets, which comes to
-5 commands at once and then one every 2 seconds. On OpenArena, 20 commands sent at once took 32 seconds, and none was
-lost. The count covers every connection from your process to that server. Lower `burst` if other programs on your
+5 commands at once and then one every 2 seconds. On OpenArena, all 20 commands in a burst got their replies in 32
+seconds. We set `timeout: 90_000` on `connect()` to allow for queue time beyond the default 10 seconds.
+The count covers every connection from your process to that server. Lower `burst` if other programs on your
 address query it too, or set `burst: Infinity` for a server without the limit.
 
 **Quiet period.** `quake3({ replyEnd: 'quiet' })` skips the echo and ends a reply once no packet has come for
@@ -924,6 +933,8 @@ replies to commands, finds where each reply ends, and reports drops and messages
 - `open()` resolves only once the login is confirmed. Otherwise it rejects with an `RconError` with code `refused`,
   `auth`, `timeout` or `protocol`. When its `signal` aborts, it rejects at once with the signal's reason and leaves no
   socket open.
+- As soon as the connection calls your session's `send()`, that command is in flight, even if your protocol waits
+  before writing it. The connection won't hand it to another session.
 - `send()` rejects when its `signal` aborts. The caller's `send()` has rejected by then, but the command counts as in
   flight until yours settles, so reject at once unless the next command has to wait, as it does on Quake 3 until the
   server answers a probe. If the command's late reply could be taken for the next command's, end the session with
