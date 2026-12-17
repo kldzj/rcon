@@ -42,8 +42,8 @@ bun add @kldzj/rcon
 
 - Node.js 22 or later. Browsers can't open the sockets rcon needs.
 - No runtime dependencies.
-- For the types, TypeScript 5.2 or later and a compatible version of `@types/node` (22 or later). With TypeScript 7,
-  include `"node"` in `compilerOptions.types` in your `tsconfig.json`.
+- For the types, TypeScript 5.2 or later and a compatible version of `@types/node` (22 or later). With TypeScript 6.0
+  or later, include `"node"` in `compilerOptions.types` in your `tsconfig.json`.
 - `require('@kldzj/rcon')` and `import { connect } from '@kldzj/rcon'` both work.
 
 ## Quick start
@@ -450,10 +450,10 @@ connection has been made. If your bot may start before its server,
 
 What happens to a command depends on where it was when the connection dropped.
 
-- **In the connection queue.** It waits for the new connection, along with any commands you submit during the
-  reconnect. Its original timeout still applies.
-- **Handed to the protocol.** It's in flight. If the connection drops before you get a reply, the command rejects
-  with code `closed`, or `auth` if the server rejected the password. The client won't replay it on a new connection
+- A command still in the connection queue waits for the new connection, along with any commands you submit during
+  the reconnect. Its original timeout still applies.
+- A command already handed to the protocol is in flight. If the connection drops before you get a reply, it rejects
+  with code `closed`, or `auth` if the server rejected the password. The client won't replay it on a new connection,
   because the server may already have run it.
 
 For example, if a Minecraft command times out, the protocol can hold the next command while it waits for the late

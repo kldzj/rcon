@@ -246,7 +246,7 @@ function namesCs2Mode(error: unknown): boolean {
 
 test("plain protocol: 'source' against the simulated CS2 closes the connection with protocol, naming the cs2 mode, and doesn't reconnect: the command and its marker come in one frame, so the output comes with the marker's id", async (t) => {
   // CS2 answers everything of one server frame with the id of the frame's last packet, which is why the cs2 preset has
-  // a mode of its own. Marker mode used to take the output for the marker's answer and resolve ''.
+  // a mode of its own. Marker mode would take the output for the marker's answer and resolve ''.
   const f = fixture(t);
   const server = await f.server({ flavor: 'cs2' });
   const rcon = await f.connect(server, 'marker', { protocol: 'source' }); // reconnecting on, with short waits
@@ -351,7 +351,7 @@ async function replayed(
 const TRAILER = Buffer.of(0x00, 0x01, 0x00, 0x00);
 
 for (const writes of ['together', 'apart'] as const) {
-  test(`marker mode against recorded runs: Counter-Strike: Source and Project Zomboid answer as before; CS2's answer, in one frame, ends the session with protocol (${writes})`, async (t) => {
+  test(`marker mode against recorded runs: Counter-Strike: Source and Project Zomboid get their replies; CS2's answer, in one frame, ends the session with protocol (${writes})`, async (t) => {
     const f = fixture(t);
     // Counter-Strike: Source: the output with the command's id, then an empty packet and 00 01 00 00 with the marker's.
     const css = await recorded(

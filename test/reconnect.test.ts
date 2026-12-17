@@ -258,7 +258,7 @@ test('drop() with { reconnect: false } during a reconnect\'s login ends the reco
   assert.equal(fake.opened, 2);
 });
 
-test('any other drop reconnects as before, one with code protocol too; { reconnect: true } is the same as no options', async () => {
+test('any other drop reconnects, one with code protocol too; { reconnect: true } is the same as no options', async () => {
   const fake = new FakeProtocol();
   const rcon = await open(fake);
   const events = lifecycle(rcon);
